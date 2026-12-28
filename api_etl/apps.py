@@ -67,6 +67,8 @@ DEFAULT_CONFIG = {
     "adapter_gender_map": {"1": "M", "2": "F"},
     "adapter_member_status_field": "HHMEMBERSTATUS",
     "adapter_departed_member_codes": ["1", "2", "3"],
+    "adapter_new_member_code": "5",
+    "rm4_member_status_labels": {"1": "DIED", "2": "LEFT", "3": "NOT_A_MEMBER"},
     # --- Adapter field mapping (education, health, WASH, etc.) ---
     "adapter_recipient_info": "recipient_info",
     "adapter_relationship_to_head_field": "relationship_to_head",

@@ -24,8 +24,10 @@ from api_etl.gql_mutations import (
     PAABasedETLMutation,
     RefreshSurveyDashboardMutation,
 )
+from api_etl.gql_import_checks import ImportCheckGQLType, ImportCheckRecordConnection
 from api_etl.hq_origin import current_hq_url
 from api_etl.models import PulledHistory
+from api_etl.services import import_checks
 from api_etl.utils import get_class_by_name, get_classes_in_module, ETL_CLASS
 
 
@@ -55,6 +57,19 @@ class Query(graphene.ObjectType):
         district_name=graphene.String(description="District name for matching"),
         show_all=graphene.Boolean(description="Show all questionnaires even with score=0"),
         description="List questionnaires from HQ, optionally filtered by PAA",
+    )
+
+    import_checks = graphene.List(
+        ImportCheckGQLType,
+        parent_location=graphene.String(),
+        parent_location_level=graphene.Int(),
+        description="Problems left in the registries after an import, with the number of records",
+    )
+    import_check_records = graphene.relay.ConnectionField(
+        ImportCheckRecordConnection,
+        check=graphene.String(required=True),
+        parent_location=graphene.String(),
+        parent_location_level=graphene.Int(),
     )
 
     # --- Real-time Survey Monitoring Dashboard ---
@@ -120,6 +135,23 @@ class Query(graphene.ObjectType):
         ):
             raise PermissionError("Unauthorized")
         return resolve_available_questionnaires(info, **kwargs)
+
+    def resolve_import_checks(self, info, parent_location=None, parent_location_level=None):
+        user = info.context.user
+        if not user.has_perms(ApiEtlConfig.gql_query_api_etl_rule_perms):
+            raise PermissionError("Unauthorized")
+        return [
+            ImportCheckGQLType(code=code, count=import_checks.records(
+                code, user, parent_location, parent_location_level).count())
+            for code in import_checks.available(user)
+        ]
+
+    def resolve_import_check_records(self, info, check, parent_location=None, parent_location_level=None, **kwargs):
+        user = info.context.user
+        if not user.has_perms(ApiEtlConfig.gql_query_api_etl_rule_perms) or check not in import_checks.available(user):
+            raise PermissionError("Unauthorized")
+        return import_checks.Rows(
+            check, import_checks.records(check, user, parent_location, parent_location_level))
 
     def resolve_survey_dashboard(self, info, **kwargs):
         if not info.context.user.has_perms(ApiEtlConfig.gql_query_survey_dashboard_perms):
