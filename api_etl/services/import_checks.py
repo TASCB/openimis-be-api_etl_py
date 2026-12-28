@@ -1,8 +1,8 @@
 from django.apps import apps
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from individual.apps import IndividualConfig
-from individual.gql_queries import non_consented_household_q, non_consented_marker_q
-from individual.models import Group, GroupIndividual, Individual
+from individual.gql_queries import non_consented_marker_q
+from individual.models import GroupIndividual, Individual
 from location.apps import LocationConfig
 
 from api_etl.sinks.individual_import_sink import DEFAULT_DOB_SENTINEL
@@ -16,23 +16,6 @@ def _live_links(**kwargs):
     return GroupIndividual.objects.filter(is_deleted=False, **kwargs)
 
 
-def _no_head():
-    return ~Exists(_live_links(group_id=OuterRef("pk"), role=HEAD))
-
-
-def _many_heads():
-    counted = _live_links(role=HEAD).values("group_id").annotate(n=Count("id"))
-    return Q(pk__in=counted.filter(n__gt=1).values("group_id"))
-
-
-def _no_primary():
-    return ~Exists(_live_links(group_id=OuterRef("pk"), recipient_type=GroupIndividual.RecipientType.PRIMARY))
-
-
-def _no_village():
-    return Q(location__isnull=True)
-
-
 def _no_birth_date():
     return Q(dob=DEFAULT_DOB_SENTINEL)
 
@@ -42,17 +25,12 @@ def _bad_name():
             | Q(last_name__regex=r"^\s*$|^\s*[^[:alpha:][:space:]]|[0-9]"))
 
 
-HOUSEHOLD_CHECKS = {
-    "NO_HEAD": _no_head, "MANY_HEADS": _many_heads, "NO_PRIMARY": _no_primary, "NO_VILLAGE": _no_village,
-}
 MEMBER_CHECKS = {"NO_BIRTH_DATE": _no_birth_date, "BAD_NAME": _bad_name}
 RM4_CHECKS = ("RM4_NO_ACTIVE_HEAD", "RM4_REVIEW", "RM4_NOT_FOUND")
 
 
 def available(user):
     codes = []
-    if user.has_perms(IndividualConfig.gql_group_search_perms):
-        codes += HOUSEHOLD_CHECKS
     if user.has_perms(IndividualConfig.gql_individual_search_perms):
         codes += MEMBER_CHECKS
     if apps.is_installed("legacy_individual"):
@@ -63,10 +41,7 @@ def available(user):
 
 
 def records(code, user, parent_location=None, parent_location_level=None):
-    if code in HOUSEHOLD_CHECKS:
-        queryset = (Group.get_queryset(None, user).filter(HOUSEHOLD_CHECKS[code](), is_deleted=False)
-                    .filter(~non_consented_household_q()).order_by("code"))
-    elif code in MEMBER_CHECKS:
+    if code in MEMBER_CHECKS:
         refused = Individual.objects.filter(non_consented_marker_q(), pk=OuterRef("pk"))
         queryset = (Individual.get_queryset(None, user).filter(MEMBER_CHECKS[code](), is_deleted=False)
                     .filter(~Exists(refused)).order_by("last_name", "first_name", "id"))
@@ -106,8 +81,6 @@ class Rows:
         start = part.start or 0
         stop = min(len(self) if part.stop is None else part.stop, start + MAX_PAGE)
         page = list(self.queryset.select_related(*VILLAGE)[start:stop])
-        if self.code in HOUSEHOLD_CHECKS:
-            return [self._row(g, "HOUSEHOLD", g.id, code=g.code, name=(g.json_ext or {}).get("head")) for g in page]
         if self.code in MEMBER_CHECKS:
             return self._members(page)
         if self.code == "RM4_NO_ACTIVE_HEAD":

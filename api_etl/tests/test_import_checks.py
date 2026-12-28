@@ -39,14 +39,10 @@ class ImportChecksTest(TestCase):
     def test_each_problem_is_listed_and_a_good_household_is_not(self):
         born = date(1980, 2, 3)
         self._household("T-GOOD", [("Asha", "Juma", born, "HEAD", True), ("Ali", "Juma", born, "SON", False)])
-        self._household("T-NOHEAD", [("Neema", "Komba", born, "SON", True)])
-        self._household("T-TWO", [("Neema", "Komba", born, "HEAD", True), ("Ali", "Juma", born, "HEAD", False)])
-        self._household("T-NOPRIM", [("Neema", "Komba", born, "HEAD", False)])
         self._household("T-DOB", [("Neema", "Komba", date(1900, 7, 1), "HEAD", True)])
         self._household("T-NAME", [(".neema", "Komba", born, "HEAD", True)])
         self._household("T-REFUSED", [("Head1", "", date(1900, 7, 1), "HEAD", False)], consent="2")
-        expected = {"NO_HEAD": "T-NOHEAD", "MANY_HEADS": "T-TWO", "NO_PRIMARY": "T-NOPRIM",
-                    "NO_BIRTH_DATE": "T-DOB", "BAD_NAME": "T-NAME"}
+        expected = {"NO_BIRTH_DATE": "T-DOB", "BAD_NAME": "T-NAME"}
         for check, code in expected.items():
             with self.subTest(check):
                 self.assertEqual({c for c in self._codes(check) if c and c.startswith("T-")}, {code})
@@ -56,23 +52,23 @@ class ImportChecksTest(TestCase):
 
     def test_query_pages_and_counts_agree(self):
         for index in range(3):
-            self._household(f"T-NOHEAD{index}", [("Neema", "Komba", date(1980, 2, 3), "SON", True)])
+            self._household(f"T-NAME{index}", [(".neema", "Komba", date(1980, 2, 3), "HEAD", True)])
         area = f'parentLocation: "{self.village.uuid}", parentLocationLevel: 3'
         result = self._execute(f'''{{ importChecks({area}) {{ code count }}
-            importCheckRecords(check: "NO_HEAD", first: 2, {area}) {{
+            importCheckRecords(check: "BAD_NAME", first: 2, {area}) {{
                 totalCount pageInfo {{ hasNextPage }} edges {{ node {{ code openType openId }} }} }} }}''', self.user)
         self.assertIsNone(result.errors)
         records = result.data["importCheckRecords"]
         counts = {c["code"]: c["count"] for c in result.data["importChecks"]}
         self.assertGreaterEqual(records["totalCount"], 3)
-        self.assertEqual(counts["NO_HEAD"], records["totalCount"])
+        self.assertEqual(counts["BAD_NAME"], records["totalCount"])
         self.assertEqual(len(records["edges"]), 2)
         self.assertTrue(records["pageInfo"]["hasNextPage"])
-        self.assertEqual(records["edges"][0]["node"]["openType"], "HOUSEHOLD")
+        self.assertEqual(records["edges"][0]["node"]["openType"], "MEMBER")
 
     def test_refused_without_the_import_right_or_the_page_right(self):
         nobody = SimpleNamespace(has_perms=lambda perms: False)
         self.assertTrue(self._execute("{ importChecks { code } }", nobody).errors)
         importer = SimpleNamespace(has_perms=lambda perms: perms == ["953001"])
         self.assertEqual(import_checks.available(importer), [])
-        self.assertTrue(self._execute('{ importCheckRecords(check: "NO_HEAD") { totalCount } }', importer).errors)
+        self.assertTrue(self._execute('{ importCheckRecords(check: "BAD_NAME") { totalCount } }', importer).errors)

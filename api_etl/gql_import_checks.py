@@ -9,7 +9,7 @@ class ImportCheckGQLType(graphene.ObjectType):
 
 class ImportCheckRecordGQLType(graphene.ObjectType):
     id = graphene.String()
-    open_type = graphene.String(description="HOUSEHOLD, MEMBER, RM4_HOUSEHOLD, or empty when there is no page to open")
+    open_type = graphene.String(description="MEMBER, RM4_HOUSEHOLD, or empty when there is no page to open")
     open_id = graphene.String()
     code = graphene.String()
     name = graphene.String()
