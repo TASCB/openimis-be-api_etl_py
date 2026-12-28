@@ -82,6 +82,15 @@ class SurveySolutionServiceTests(unittest.TestCase):
         # gender mapping applied (both become "M")
         self.assertEqual({r["gender"] for r in out["rows"]}, {"M"})
 
+    def test_run_records_the_questionnaire_on_each_row(self):
+        class Adapter(_FakeAdapter):
+            def transform(self, record, tag=None):
+                return {**super().transform(record, tag), "json_ext": {}}
+
+        svc = SurveySolutionService(user=None, source=_FakeSource(), adapter=Adapter(), sink=None, config={})
+        out = svc.run(questionnaire_id="Q$1", dry_run=True, yield_csv=False)
+        self.assertEqual({r["json_ext"]["ss_questionnaire"] for r in out["rows"]}, {"Q$1"})
+
     def test_run_push_batches_when_sink_present(self):
         svc = SurveySolutionService(
             user="u1",

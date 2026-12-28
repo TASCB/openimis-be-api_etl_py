@@ -232,11 +232,6 @@ DEFAULT_CONFIG = {
     "dashboard_sync_lock_seconds": 900,
     # How often the worker rebuilds the "All PAAs" household total from /statistics.
     "dashboard_hhsize_all_refresh_seconds": 1800,
-    # --- PMT inputs from the survey answers ---
-    "pmt_household_size_field": "hh_size",
-    "pmt_asset_field_prefix": "hh_asset__",
-    "pmt_location_field": "hh_location",
-    "pmt_urban_location_values": ["1"],
     # --- GraphQL perms ---
     "gql_query_api_etl_rule_perms": ["953001"],
     "gql_mutation_execute_api_etl_rule_perms": ["953002"],

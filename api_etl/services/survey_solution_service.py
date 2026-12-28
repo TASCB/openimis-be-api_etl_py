@@ -1020,6 +1020,8 @@ class SurveySolutionService(_BaseService):
                 q = meta.get("questionnaire_id")
                 if q:
                     per_qid_counts[q] = per_qid_counts.get(q, 0) + 1
+                    if isinstance(x.get("json_ext"), dict):
+                        x["json_ext"]["ss_questionnaire"] = q
 
         transform_seconds = round(time.monotonic() - transform_started, 3)
         total_xform = len(transformed)

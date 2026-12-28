@@ -3,96 +3,76 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Dict, List
 import json
-import ast
 import logging
+import math
 
 from api_etl.apps import ApiEtlConfig as C
 
 LOG = logging.getLogger(__name__)
 
 # ---- Config knobs (read from ModuleConfiguration('api_etl')) ----
-URBAN_COEF: float = float(getattr(C, "pmt_urban_coef", 0.0))
 DEFAULT_HH_KEY: str = str(getattr(C, "pmt_household_key", "interview_key") or "interview_key")
-PMT_CUTOFF: float | None = float(getattr(C, "pmt_cutoff", 11.01)) if getattr(C, "pmt_cutoff", 11.01) != "" else None
-PMT_CUTOFF_SCHEDULE: list[dict] = list(getattr(C, "pmt_cutoff_schedule", []) or [])
+
+def _ind_spec(key, field, codes, coef, source="household"):
+    return {"key": key, "source": source, "field": field, "codes": codes, "coef": coef}
 
 
-# ---- Default formula (used when no PmtGlobalFormula is configured) ----
-# These are the historical hard-coded coefficients. They remain the fallback so
-# behaviour is identical until an admin configures + a checker approves a formula.
-DEFAULT_COEFFS: Dict[str, Any] = {
-    "intercept": 11.688,
-    "household_size_coef": -0.10,
-    "working_age_coef": -0.043,
-    "urban_coef": float(URBAN_COEF),
-    "cutoff": float(PMT_CUTOFF) if PMT_CUTOFF is not None else 11.01,
-    "assets": {
-        "9": 0.250, "5": 0.179, "1": 0.367, "22": 0.190, "38": 0.055,
-        "18": 0.104, "27": 0.045, "25": 0.220, "4": 0.259, "37": 0.053,
-        "28": 0.029, "41": 0.058, "42": 0.013, "43": 0.078, "44": 0.050,
-        "12": 0.032,
+PSSN3_FORMULA: Dict[str, Any] = {
+    "name": "PSSN III (HBS 2017/18)",
+    "cutoff": 10.926,
+    "questionnaires": [],
+    "intercept": 11.564,
+    "size": {
+        "coef": -0.513,
+        "scale": [
+            [0, 2, 0.40, 0.40], [3, 4, 0.48, 0.48], [5, 6, 0.56, 0.56], [7, 8, 0.64, 0.64],
+            [9, 10, 0.76, 0.76], [11, 12, 0.80, 0.88], [13, 14, 1.00, 1.00], [15, 18, 1.20, 1.00],
+            [19, 59, 1.00, 0.88], [60, 150, 0.88, 0.72],
+        ],
     },
+    "crowding": {"coef": -0.012, "rooms_field": "hh_bedroom"},
+    "members": {"status_field": "HHMEMBERSTATUS", "count_codes": ["4", "5"]},
+    "indicators": [
+        _ind_spec("head_edu_primary", "hhh_Edu_level", ["7", "8"], 0.055, "head"),
+        _ind_spec("head_edu_lower_secondary", "hhh_Edu_level", ["9", "10", "11", "12"], 0.154, "head"),
+        _ind_spec("head_edu_upper_secondary", "hhh_Edu_level", ["14", "15"], 0.229, "head"),
+        _ind_spec("head_edu_higher", "hhh_Edu_level", ["17", "18"], 0.272, "head"),
+        _ind_spec("floor_not_improved", "floor_material", ["6", "7", "8"], -0.144),
+        _ind_spec("cooking_fuel_improved", "cooking_energy", ["1", "2", "3", "4", "5", "6", "8"], 0.078),
+        _ind_spec("dwelling_rented", "house_owneship", ["3", "4"], 0.079),
+        _ind_spec("car", "hh_asset", ["1"], 0.455),
+        _ind_spec("motorcycle", "hh_asset", ["2"], 0.217),
+        _ind_spec("mobile_phone", "hh_asset", ["6", "7"], 0.185),
+        _ind_spec("refrigerator", "hh_asset", ["8"], 0.145),
+        _ind_spec("computer", "hh_asset", ["9"], 0.192),
+        _ind_spec("television", "hh_asset", ["10"], 0.084),
+        _ind_spec("fan", "hh_asset", ["11"], 0.134),
+        _ind_spec("iron", "hh_asset", ["12"], 0.101),
+        _ind_spec("books", "hh_asset", ["13"], 0.102),
+        _ind_spec("electric_or_gas_cooker", "hh_asset", ["14"], 0.149),
+        _ind_spec("sofa", "hh_asset", ["15"], 0.093),
+        _ind_spec("table", "hh_asset", ["16"], 0.070),
+        _ind_spec("ox_plough", "hh_asset", ["23"], 0.104),
+        _ind_spec("cattle", "hh_livestock", ["1"], 0.060),
+        _ind_spec("sheep", "hh_livestock", ["3"], 0.118),
+        _ind_spec("poultry", "hh_livestock", ["5"], 0.076),
+    ],
+    "score_1_100": {"low": 10.428, "high": 13.024},
 }
 
 
 def get_active_coeffs() -> Dict[str, Any]:
-    """
-    Resolve the effective formula: the active ``PmtGlobalFormula`` if one exists,
-    otherwise ``DEFAULT_COEFFS``. Best-effort — any failure (no DB, individual not
-    installed, no row) falls back to the defaults so scoring never breaks.
-
-    Note: this performs a DB read. Callers in hot loops should resolve it ONCE and
-    pass the dict into ``compute_household_pmt_score(..., coeffs=...)``.
-    """
     try:
         from individual.models import PmtGlobalFormula
-        active = PmtGlobalFormula.get_active()
-        if active is not None:
-            return active.as_coeffs()
-    except Exception:
-        pass
-    return DEFAULT_COEFFS
-
-
-def _age_years(dob: Any) -> int | None:
-    if not dob:
-        return None
-    try:
-        if isinstance(dob, date):
-            y, m, d = dob.year, dob.month, dob.day
-        else:
-            y, m, d = map(int, str(dob)[:10].split("-"))
-        today = date.today()
-        return today.year - y - ((today.month, today.day) < (m, d))
-    except Exception:
-        return None
-
-
-def _to_list(val: Any) -> List[str]:
-    if val is None:
-        return []
-    if isinstance(val, list):
-        return [str(x).strip() for x in val]
-    if isinstance(val, str):
-        s = val.strip()
-        if s.startswith("[") and s.endswith("]"):
-            try:
-                return [str(x).strip() for x in json.loads(s)]
-            except Exception:
-                try:
-                    return [str(x).strip() for x in ast.literal_eval(s)]
-                except Exception:
-                    pass
-        return [s]
-    return [str(val).strip()]
-
-
-def _ind(assets_owned: Any, k: int | str) -> int:
-    items = {x.lower() for x in _to_list(assets_owned)}
-    return 1 if str(k).lower() in items else 0
+    except ImportError:
+        return PSSN3_FORMULA
+    active = PmtGlobalFormula.get_active()
+    return active.as_coeffs() if active is not None else PSSN3_FORMULA
 
 
 def _parse_date(d: Any) -> date | None:
+    if isinstance(d, datetime):
+        return d.date()
     if isinstance(d, date):
         return d
     try:
@@ -101,52 +81,11 @@ def _parse_date(d: Any) -> date | None:
         return None
 
 
-def _current_cutoff(today: date | None = None, coeffs: Dict[str, Any] | None = None) -> float | None:
-    # The active global formula's cutoff wins when configured.
-    src = coeffs if coeffs is not None else get_active_coeffs()
-    cutoff = src.get("cutoff") if isinstance(src, dict) else None
-    if cutoff is not None:
-        try:
-            return float(cutoff)
-        except (TypeError, ValueError):
-            pass
-    if PMT_CUTOFF is not None:
-        return PMT_CUTOFF
-    if not PMT_CUTOFF_SCHEDULE:
-        return None
-    t = today or date.today()
-    effective: list[tuple[date, float]] = []
-    for item in PMT_CUTOFF_SCHEDULE:
-        d = _parse_date(item.get("start_date"))
-        c = item.get("cutoff")
-        try:
-            c = float(c)
-        except Exception:
-            c = None
-        if d and c is not None and d <= t:
-            effective.append((d, c))
-    if not effective:
-        return None
-    effective.sort(key=lambda x: x[0])
-    return effective[-1][1]
-
-
-def classify_pmt(
-    score: float | int | str | None,
-    *,
-    today: date | None = None,
-    coeffs: Dict[str, Any] | None = None,
-) -> str | None:
+def classify_pmt(score: float | None, coeffs: Dict[str, Any] | None = None) -> str | None:
     if score is None:
         return None
-    cut = _current_cutoff(today, coeffs=coeffs)
-    if cut is None:
-        return None
-    try:
-        s = float(score)
-    except Exception:
-        return None
-    return "POOR" if s <= float(cut) else "NON_POOR"
+    coeffs = coeffs if coeffs is not None else get_active_coeffs()
+    return "POOR" if float(score) <= float(coeffs["cutoff"]) else "NON_POOR"
 
 
 def survey_answers(source: Dict[str, Any]) -> Dict[str, Any]:
@@ -164,82 +103,182 @@ def survey_answers(source: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
-def _int_or_none(value: Any) -> int | None:
+def _answer_code(value: Any) -> int | None:
     try:
-        return int(float(value))
+        code = int(float(str(value).strip()))
     except (TypeError, ValueError):
         return None
+    return code if code >= 0 else None
 
 
-def household_pmt_inputs(source: Dict[str, Any], members_count: int | None = None) -> Dict[str, Any]:
-    source = source or {}
-    raw = survey_answers(source)
-
-    size = _int_or_none(source.get("household_size")) or members_count
-    if not size:
-        size = _int_or_none(raw.get(getattr(C, "pmt_household_size_field", "hh_size"))) or 0
-
-    assets = source.get("assets_owned") or raw.get("assets_owned")
-    if not assets:
-        prefix = getattr(C, "pmt_asset_field_prefix", "hh_asset__")
-        assets = [
-            key[len(prefix):] for key, value in raw.items()
-            if key.startswith(prefix) and _int_or_none(value) == 1
-        ]
-
-    settlement = source.get("settlement_type") or raw.get("settlement_type")
-    if not settlement:
-        location = raw.get(getattr(C, "pmt_location_field", "hh_location"))
-        if location not in (None, ""):
-            urban_values = {str(v).strip() for v in getattr(C, "pmt_urban_location_values", ["1"]) or []}
-            settlement = "urban" if str(location).strip() in urban_values else "rural"
-
-    return {"household_size": size, "assets_owned": assets, "settlement_type": settlement or "rural"}
+def _json(value: Any) -> Dict[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else {}
+        except ValueError:
+            value = {}
+    return value if isinstance(value, dict) else {}
 
 
-def compute_household_pmt_score(
+def _sex(*values: Any) -> str | None:
+    for value in values:
+        s = str(value or "").strip().upper()
+        if s in ("M", "MALE", "1", "01"):
+            return "M"
+        if s in ("F", "FEMALE", "2", "02"):
+            return "F"
+    return None
+
+
+def _age_at(dob: Any, when: date) -> int | None:
+    born = _parse_date(dob)
+    if born is None or born > when:
+        return None
+    return when.year - born.year - ((when.month, when.day) < (born.month, born.day))
+
+
+def _member_view(member: Dict[str, Any]) -> Dict[str, Any]:
+    jx = _json(member.get("json_ext"))
+    raw = survey_answers(member)
+    rel = member.get("individual_role_code") or jx.get("individual_role_code") \
+        or raw.get("rel_to_hhh") or raw.get("RELATIONSHIPTOHEAD")
+    is_head = member["is_head"] if "is_head" in member else _answer_code(rel) == 1
+    return {
+        "raw": raw,
+        "dob": member.get("dob") or jx.get("dob") or raw.get("dob") or raw.get("DATEOFBIRTH"),
+        "sex": _sex(member.get("gender"), jx.get("gender"), raw.get("sex"), raw.get("SEX")),
+        "is_head": bool(is_head),
+    }
+
+
+def _adult_equivalent(scale: List[List[float]], age: int | None, sex: str | None) -> float | None:
+    if age is None or sex is None:
+        return None
+    for low, high, male, female in scale or []:
+        if low <= age <= high:
+            return float(male if sex == "M" else female)
+    return None
+
+
+def _indicator(answers: Dict[str, Any], field: str, codes: List[Any]) -> int | None:
+    wanted = {_answer_code(c) for c in codes or []} - {None}
+    if field in answers:
+        value = _answer_code(answers.get(field))
+        return None if value is None else int(value in wanted)
+    prefix = f"{field}__"
+    ticked = {
+        _answer_code(key[len(prefix):]): _answer_code(value)
+        for key, value in answers.items() if str(key).startswith(prefix)
+    }
+    if not any(v is not None for v in ticked.values()):
+        return None
+    return int(any(ticked.get(code) == 1 for code in wanted))
+
+
+def score_100(score: float | None, coeffs: Dict[str, Any]) -> int | None:
+    anchors = coeffs.get("score_1_100") or {}
+    try:
+        low, high = float(anchors["low"]), float(anchors["high"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if score is None or high <= low:
+        return None
+    return max(1, min(100, int(round(1 + 99 * (float(score) - low) / (high - low)))))
+
+
+def _questionnaire(hh: Dict[str, Any]) -> str | None:
+    return hh.get("ss_questionnaire") or _json(hh.get("json_ext")).get("ss_questionnaire")
+
+
+def answers_fit_formula(hh: Dict[str, Any], coeffs: Dict[str, Any]) -> bool:
+    accepted = coeffs.get("questionnaires") or []
+    if accepted and _questionnaire(hh) not in accepted:
+        return False
+    answers = survey_answers(hh)
+    fields = {spec.get("field") for spec in coeffs.get("indicators") or []}
+    fields.add((coeffs.get("crowding") or {}).get("rooms_field"))
+    asked = set(answers) | {str(key).split("__")[0] for key in answers}
+    return fields <= asked
+
+
+def household_result(
     hh: Dict[str, Any],
     members: List[Dict[str, Any]],
-    coeffs: Dict[str, Any] | None = None,
-) -> float:
-    """
-    Compute the household PMT score from the configured coefficients.
+    coeffs: Dict[str, Any],
+) -> Dict[str, Any]:
+    answers = survey_answers(hh)
+    people = [_member_view(m) for m in members or []]
+    status = coeffs.get("members") or {}
+    status_field = status.get("status_field")
+    if status_field:
+        counted = {_answer_code(c) for c in status.get("count_codes") or []}
+        people = [
+            p for p in people
+            if status_field not in p["raw"] or _answer_code(p["raw"][status_field]) in counted
+        ]
+    when = _parse_date(answers.get("interview_date")) or date.today()
+    missing: List[str] = []
+    inputs: Dict[str, Any] = {}
+    accepted = coeffs.get("questionnaires") or []
+    if accepted and _questionnaire(hh) not in accepted:
+        missing.append("questionnaire")
 
-    ``coeffs`` is the dict returned by ``get_active_coeffs`` (or
-    ``PmtGlobalFormula.as_coeffs``). When omitted it is resolved on demand — fine
-    for one-off calls, but hot loops should resolve it once and pass it in.
-    """
-    if coeffs is None:
-        coeffs = get_active_coeffs()
+    size = coeffs.get("size") or {}
+    adult_equivalents = 0.0
+    for person in people:
+        weight = _adult_equivalent(size.get("scale"), _age_at(person["dob"], when), person["sex"])
+        if weight is None:
+            missing.append("member_age_or_sex")
+        else:
+            adult_equivalents += weight
+    if not people:
+        missing.append("members")
 
-    inputs = household_pmt_inputs(hh, members_count=len(members or []))
-    hsize = inputs["household_size"]
-    assets = inputs["assets_owned"]
-    urban = 1 if str(inputs["settlement_type"]).strip().lower() == "urban" else 0
+    crowding = coeffs.get("crowding") or {}
+    rooms = _answer_code(answers.get(crowding.get("rooms_field") or "hh_bedroom"))
+    if not rooms:
+        missing.append("sleeping_rooms")
 
-    n_15_64 = 0
-    for m in members or []:
-        a = _age_years(m.get("dob"))
-        if a is not None and 15 <= a <= 64:
-            n_15_64 += 1
+    head = next((p for p in people if p["is_head"]), None)
+    for spec in coeffs.get("indicators") or []:
+        source = head["raw"] if spec.get("source") == "head" and head else answers
+        if spec.get("source") == "head" and head is None:
+            value = None
+        else:
+            value = _indicator(source, spec.get("field"), spec.get("codes"))
+        if value is None:
+            missing.append(spec.get("key"))
+        else:
+            inputs[spec.get("key")] = value
 
-    def _f(key: str) -> float:
-        try:
-            return float(coeffs.get(key, 0.0))
-        except (TypeError, ValueError):
-            return 0.0
+    result = {
+        "formula": coeffs.get("name"), "score": None, "score_100": None,
+        "inputs": inputs, "missing": sorted(set(missing)),
+    }
+    if missing:
+        return result
 
-    pmt = _f("intercept")
-    pmt += _f("household_size_coef") * hsize
-    for code, coef in (coeffs.get("assets") or {}).items():
-        try:
-            pmt += float(coef) * _ind(assets, code)
-        except (TypeError, ValueError):
-            continue
-    pmt += _f("urban_coef") * urban
-    pmt += _f("working_age_coef") * n_15_64
+    persons_per_room = len(people) / rooms
+    inputs["adult_equivalents"] = round(adult_equivalents, 2)
+    inputs["persons_per_sleeping_room"] = round(persons_per_room, 2)
+    score = float(coeffs.get("intercept") or 0.0)
+    score += float(size.get("coef") or 0.0) * math.log(adult_equivalents)
+    score += float(crowding.get("coef") or 0.0) * persons_per_room
+    for spec in coeffs.get("indicators") or []:
+        score += float(spec.get("coef") or 0.0) * inputs[spec.get("key")]
+    result["score"] = round(score, 3)
+    result["score_100"] = score_100(score, coeffs)
+    return result
 
-    return round(float(pmt), 3)
+
+def pmt_result_fields(result: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "pmt_formula": result.get("formula"),
+        "pmt_score_100": result.get("score_100"),
+        "pmt_inputs": result.get("inputs"),
+        "pmt_missing": result.get("missing") or None,
+        "pmt_status": "INCOMPLETE" if result.get("missing") else "SCORED",
+    }
 
 
 def enrich_rows_with_pmt(
@@ -260,7 +299,7 @@ def enrich_rows_with_pmt(
     key_name = (hh_key or DEFAULT_HH_KEY or "interview_key")
     # Resolve the active formula once for the whole batch (avoids a query per household).
     coeffs = get_active_coeffs()
-    cutoff = _current_cutoff(coeffs=coeffs)
+    cutoff = float(coeffs["cutoff"])
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
@@ -280,8 +319,10 @@ def enrich_rows_with_pmt(
         if not members:
             continue
         hh_row = members[0]
-        score = compute_household_pmt_score(hh_row, members, coeffs)
+        result = household_result(hh_row, members, coeffs)
+        score = result["score"]
         cls = classify_pmt(score, coeffs=coeffs)
+        extra = pmt_result_fields(result)
 
         for r in members:
             jx = r.get("json_ext")
@@ -294,17 +335,16 @@ def enrich_rows_with_pmt(
                 jx = {}
 
             jx["pmt_score"] = score
+            jx.update(extra)
             if cls is not None:
                 jx["pmt_class"] = cls
-            if cutoff is not None:
-                jx["pmt_cutoff_used"] = float(cutoff)
+            jx["pmt_cutoff_used"] = cutoff
             r["json_ext"] = jx
 
             # Emit top-level too (preferred for CSV → Json_ext ingestion)
             r["pmt_score"] = score
             if cls is not None:
                 r["pmt_class"] = cls
-            if cutoff is not None:
-                r["pmt_cutoff_used"] = float(cutoff)
+            r["pmt_cutoff_used"] = cutoff
 
     return rows
