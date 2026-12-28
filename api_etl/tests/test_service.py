@@ -138,6 +138,28 @@ class SurveySolutionServiceTests(unittest.TestCase):
         ])
         self.assertEqual([r["firstname"] for r in merged], ["Head", "Son"])
 
+    def test_departed_members_are_left_out_and_the_rest_keep_their_numbers(self):
+        svc = SurveySolutionService(user=None, source=_FakeSource(), adapter=_FakeAdapter(), sink=None, config={})
+        people = [("Head", "1", "4"), ("Died", "3", "01"), ("Left", "3", "2"), ("Not one", "3", "3"),
+                  ("Child", "3", "4"), ("New", "3", "5"), ("Blank", "3", "-999999999")]
+        merged = svc._merge_household_roster([
+            {"interview__key": "K1", "hhroster__id": str(i), "hh_mbrs_name": name,
+             "RELATIONSHIPTOHEAD": rel, "HHMEMBERSTATUS": status}
+            for i, (name, rel, status) in enumerate(people, start=1)
+        ])
+        self.assertEqual([(r["hh_mbrs_name"], r["_member_ordinal"]) for r in merged],
+                         [("Head", "01"), ("Child", "04"), ("New", "05"), ("Blank", "06")])
+        self.assertEqual(svc._members_left_out, 3)
+
+    def test_refused_pssn3_household_is_kept_under_the_head_name(self):
+        svc = SurveySolutionService(user=None, source=_FakeSource(), adapter=_FakeAdapter(), sink=None, config={})
+        merged = svc._merge_household_roster([
+            {"interview__key": "K1", "consent_res": "2", "hhh_name_Cons2": "Asha Juma", "village_code": "1"},
+            {"interview__key": "K2", "consent_res": "", "hhh_name_Cons2": "Not Interviewed", "village_code": "1"},
+        ])
+        self.assertEqual([(r["interview__key"], r["hh_members_name"], r["consent_res"]) for r in merged],
+                         [("K1", "Asha Juma", "2")])
+
     def test_merge_without_roster_ids_drops_only_identical_rows(self):
         a = {"interview__key": "K", "firstname": "A", "RELATIONSHIPTOHEAD": "3"}
         b = {"interview__key": "K", "firstname": "B", "RELATIONSHIPTOHEAD": "3"}

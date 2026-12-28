@@ -677,6 +677,7 @@ class SurveySolutionService(_BaseService):
                     bucket[ik]["hh"] = r
 
         merged: List[Dict[str, Any]] = []
+        self._members_left_out = 0
 
         for ik, grp in bucket.items():
             hh = grp.get("hh") or {}
@@ -697,6 +698,7 @@ class SurveySolutionService(_BaseService):
                 head_name = (
                     hh.get("hhh_name")
                     or hh.get("hhh_name_cons2")
+                    or hh.get("hhh_name_Cons2")
                     or hh.get("HHH_NAME")
                     or hh.get("HHH_NAME_CONS2")
                     or hh.get("hhh_name_cons1")
@@ -741,14 +743,26 @@ class SurveySolutionService(_BaseService):
                 rel_code = self._relationship_to_head_code(p)
                 relationship_counts[rel_code] = relationship_counts.get(rel_code, 0) + 1
                 member_ordinal = str(relationship_counts[rel_code]).zfill(2)
+                if self._has_left_household(p):
+                    self._members_left_out += 1
+                    continue
                 merged.append({**hh, **p, "_member_ordinal": member_ordinal})
 
         LOG.info(
-            "Roster merge: %s interviews → %s merged person rows",
+            "Roster merge: %s interviews → %s merged person rows, %s departed member(s) left out",
             len(bucket),
             len(merged),
+            self._members_left_out,
         )
         return merged
+
+    def _has_left_household(self, person: Dict[str, Any]) -> bool:
+        status = person.get(self.config.get("adapter_member_status_field"))
+        try:
+            code = str(int(float(str(status).strip())))
+        except (TypeError, ValueError):
+            return False
+        return code in {str(c) for c in self.config.get("adapter_departed_member_codes") or []}
 
     @staticmethod
     def _questionnaire_version(row: Dict[str, Any]) -> Tuple[int, str]:
@@ -1086,6 +1100,7 @@ class SurveySolutionService(_BaseService):
             "rows_raw": total_raw,
             "rows_transformed": total_xform,
             "rows_pushed": total_pushed,
+            "members_left_out": self._members_left_out,
             "per_questionnaire_counts": per_qid_counts,
             "batch_identifier": batch_id,
             "pmt_enriched": bool(do_enrich),

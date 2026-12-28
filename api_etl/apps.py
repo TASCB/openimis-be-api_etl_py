@@ -65,6 +65,8 @@ DEFAULT_CONFIG = {
     "adapter_interview_key_field": "interview_key",
     "adapter_dob_field": "dob",
     "adapter_gender_map": {"1": "M", "2": "F"},
+    "adapter_member_status_field": "HHMEMBERSTATUS",
+    "adapter_departed_member_codes": ["1", "2", "3"],
     # --- Adapter field mapping (education, health, WASH, etc.) ---
     "adapter_recipient_info": "recipient_info",
     "adapter_relationship_to_head_field": "relationship_to_head",
