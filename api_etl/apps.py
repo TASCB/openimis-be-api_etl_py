@@ -68,6 +68,11 @@ DEFAULT_CONFIG = {
     "adapter_member_status_field": "HHMEMBERSTATUS",
     "adapter_departed_member_codes": ["1", "2", "3"],
     "adapter_new_member_code": "5",
+    "pct_school_attend_field": "edu_attend",
+    "pct_school_level_field": "edu_current_level",
+    "pct_primary_codes": [1, 2, 3, 4, 5, 6, 7],
+    "pct_secondary_codes": [9, 10, 11, 12, 14, 15],
+    "pct_disability_field": "mb_disability",
     "rm4_member_status_labels": {"1": "DIED", "2": "LEFT", "3": "NOT_A_MEMBER"},
     # --- Adapter field mapping (education, health, WASH, etc.) ---
     "adapter_recipient_info": "recipient_info",

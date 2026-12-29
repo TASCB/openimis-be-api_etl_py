@@ -11,10 +11,11 @@ from django.db import transaction
 from api_etl.batching import household_batches
 
 # PMT enrichment
+from api_etl.workflows.pct_answers import add_pct_answers
 from api_etl.workflows.pmt import enrich_rows_with_pmt
 
 from api_etl.services.base import ETLService as _BaseService
-from api_etl.apps import ApiEtlConfig as C
+from api_etl.apps import DEFAULT_CONFIG, ApiEtlConfig as C
 from api_etl.location_cache import clear_location_cache
 from api_etl.paa_aliases import (
     district_suffixes_conflict,
@@ -1050,6 +1051,8 @@ class SurveySolutionService(_BaseService):
             total_merged,
             total_xform,
         )
+
+        transformed = add_pct_answers(transformed, {**DEFAULT_CONFIG, **cfg})
 
         # PMT enrichment (config default OR flag)
         enrich_seconds = 0.0
